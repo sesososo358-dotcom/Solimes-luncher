@@ -1,266 +1,108 @@
-- name: Fix Kotlin core files
-  run: |
-    cat << 'EOF' > app/src/main/java/com/solimes/launcher/core/JvmLauncher.kt
-    package com.solimes.launcher.core
+name: Build
 
-    import java.io.File
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
 
-    object JavaLayout {
-        private fun first(vararg f: File) = f.firstOrNull { it.isFile && it.length() > 0 }
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fix Kotlin core files
+        run: |
+          cat << 'EOF' > app/src/main/java/com/solimes/launcher/core/JvmLauncher.kt
+          package com.solimes.launcher.core
 
-        fun archDir(home: File) = File(home, "lib/aarch64")
+          import java.io.File
 
-        fun libjli(home: File) = first(
-            File(home, "lib/aarch64/jli/libjli.so"),
-            File(home, "lib/aarch64/libjli.so"),
-            File(home, "lib/libjli.so")
-        )
+          object JavaLayout {
+              private fun first(vararg f: File) = f.firstOrNull { it.isFile && it.length() > 0 }
 
-        fun libjvm(home: File) = first(
-            File(home, "lib/aarch64/server/libjvm.so"),
-            File(home, "lib/aarch64/client/libjvm.so"),
-            File(home, "lib/aarch64/libjvm.so")
-        )
+              fun archDir(home: File) = File(home, "lib/aarch64")
 
-        fun libraryDirs(home: File): List<String> = listOf(
-            File(home, "lib/aarch64/jli"),
-            File(home, "lib/aarch64/server"),
-            File(home, "lib/aarch64/client"),
-            File(home, "lib/aarch64")
-        ).filter { it.isDirectory }.map { it.absolutePath }
-    }
+              fun libjli(home: File) = first(
+                  File(home, "lib/aarch64/jli/libjli.so"),
+                  File(home, "lib/aarch64/libjli.so"),
+                  File(home, "lib/libjli.so")
+              )
 
-    object JvmLauncher {
-        private const val TAG = "JvmLauncher"
-        private var started = false
+              fun libjvm(home: File) = first(
+                  File(home, "lib/aarch64/server/libjvm.so"),
+                  File(home, "lib/aarch64/client/libjvm.so"),
+                  File(home, "lib/aarch64/libjvm.so")
+              )
 
-        init { System.loadLibrary("solimes_jvm") }
+              fun libraryDirs(home: File): List<String> = listOf(
+                  File(home, "lib/aarch64/jli"),
+                  File(home, "lib/aarch64/server"),
+                  File(home, "lib/aarch64/client"),
+                  File(home, "lib/aarch64")
+              ).filter { it.isDirectory }.map { it.absolutePath }
+          }
 
-        @JvmStatic
-        private external fun nativeRun(
-            workDir: String, logPath: String, libJli: String,
-            preload: Array<String>, env: Array<String>, argv: Array<String>
-        ): Int
+          object JvmLauncher {
+              private const val TAG = "JvmLauncher"
+              private var started = false
 
-        @Synchronized
-        fun run(
-            javaHome: File,
-            workDir: File,
-            logFile: File,
-            jvmArgs: List<String>,
-            classpath: List<String>,
-            mainClass: String,
-            gameArgs: List<String>,
-            nativeDirs: List<String>,
-            extraEnv: Map<String, String> = emptyMap()
-        ): Int {
-            check(!started) { "JVM تعمل بالفعل في هذه العملية" }
-            val libJli = requireNotNull(JavaLayout.libjli(javaHome)) { "libjli.so غير موجود" }
-            val libJvm = requireNotNull(JavaLayout.libjvm(javaHome)) { "libjvm.so غير موجود" }
+              init { System.loadLibrary("solimes_jvm") }
 
-            val arch = JavaLayout.archDir(javaHome)
-            val preloadList = ArrayList<String>().apply {
-                add(libJvm.absolutePath)
-                listOf("libverify.so", "libjava.so", "libzip.so", "libnet.so", "libnio.so")
-                    .map { File(arch, it) }
-                    .filter { it.isFile }
-                    .forEach { add(it.absolutePath) }
-            }
+              @JvmStatic
+              private external fun nativeRun(
+                  workDir: String, logPath: String, libJli: String,
+                  preload: Array<String>, env: Array<String>, argv: Array<String>
+              ): Int
 
-            val ldPath = (JavaLayout.libraryDirs(javaHome) + nativeDirs).joinToString(":")
-            val envList = ArrayList<String>().apply {
-                add("JAVA_HOME=${javaHome.absolutePath}")
-                add("LD_LIBRARY_PATH=$ldPath")
-                add("HOME=${workDir.absolutePath}")
-                add("LIBGL_ES=2")
-                extraEnv.forEach { (k, v) -> add("$k=$v") }
-            }
+              @Synchronized
+              fun run(
+                  javaHome: File,
+                  workDir: File,
+                  logFile: File,
+                  jvmArgs: List<String>,
+                  classpath: List<String>,
+                  mainClass: String,
+                  gameArgs: List<String>,
+                  nativeDirs: List<String>,
+                  extraEnv: Map<String, String> = emptyMap()
+              ): Int {
+                  check(!started) { "JVM تعمل بالفعل في هذه العملية" }
+                  val libJli = requireNotNull(JavaLayout.libjli(javaHome)) { "libjli.so غير موجود" }
+                  val libJvm = requireNotNull(JavaLayout.libjvm(javaHome)) { "libjvm.so غير موجود" }
 
-            val flags = jvmArgs.toMutableList()
-            if (flags.none { it.startsWith("-Xmx") }) flags.add("-Xmx1024M")
-            if (flags.none { it.contains("UseSerialGC") || it.contains("UseG1GC") }) flags.add("-XX:+UseSerialGC")
-            flags.add("-Djava.awt.headless=true")
+                  val arch = JavaLayout.archDir(javaHome)
+                  val preloadList = ArrayList<String>().apply {
+                      add(libJvm.absolutePath)
+                      listOf("libverify.so", "libjava.so", "libzip.so", "libnet.so", "libnio.so")
+                          .map { File(arch, it) }
+                          .filter { it.isFile }
+                          .forEach { add(it.absolutePath) }
+                  }
 
-            val argvList = ArrayList<String>().apply {
-                add(File(javaHome, "bin/java").absolutePath)
-                addAll(flags)
-                add("-cp")
-                add(classpath.joinToString(":"))
-                add(mainClass)
-                addAll(gameArgs)
-            }
+                  val ldPath = (JavaLayout.libraryDirs(javaHome) + nativeDirs).joinToString(":")
+                  val envList = ArrayList<String>().apply {
+                      add("JAVA_HOME=${javaHome.absolutePath}")
+                      add("LD_LIBRARY_PATH=$ldPath")
+                      add("HOME=${workDir.absolutePath}")
+                      add("LIBGL_ES=2")
+                      extraEnv.forEach { (k, v) -> add("$k=$v") }
+                  }
 
-            started = true
-            logFile.parentFile?.mkdirs()
-            AppLog.i(TAG, "تشغيل JVM: flags=${flags.size}, classpath=${classpath.size}, main=$mainClass")
-            return nativeRun(
-                workDir.absolutePath,
-                logFile.absolutePath,
-                libJli.absolutePath,
-                preloadList.toTypedArray(),
-                envList.toTypedArray(),
-                argvList.toTypedArray()
-            )
-        }
-    }
-    EOF
+                  val flags = jvmArgs.toMutableList()
+                  if (flags.none { it.startsWith("-Xmx") }) flags.add("-Xmx1024M")
+                  if (flags.none { it.contains("UseSerialGC") || it.contains("UseG1GC") }) flags.add("-XX:+UseSerialGC")
+                  flags.add("-Djava.awt.headless=true")
 
-    cat << 'EOF' > app/src/main/java/com/solimes/launcher/core/RuntimeInstaller.kt
-    package com.solimes.launcher.core
+                  val argvList = ArrayList<String>().apply {
+                      add(File(javaHome, "bin/java").absolutePath)
+                      addAll(flags)
+                      add("-cp")
+                      add(classpath.joinToString(":"))
+                      add(mainClass)
+                      addAll(gameArgs)
+                  }
 
-    import android.content.Context
-    import java.io.File
-    import java.io.FileNotFoundException
-    import java.util.zip.ZipInputStream
-
-    class RuntimeInstaller(private val context: Context) {
-
-        companion object {
-            private const val TAG = "RuntimeInstaller"
-            const val ASSET_JRE = "runtime/jre8-arm64.zip"
-            const val ASSET_NATIVES = "runtime/natives-arm64.zip"
-            const val ASSET_SHIMS = "runtime/shims.zip"
-        }
-
-        private val root get() = File(context.filesDir, "runtime")
-        fun javaHome8() = File(root, "java-8")
-        fun nativesDir() = File(root, "natives/arm64-v8a")
-        fun shimsDir() = File(root, "shims")
-
-        fun ensureInstalled(): Result<Unit> = runCatching {
-            val stamp = installStamp()
-            installZip(ASSET_JRE, javaHome8(), stamp, makeExecutables = true)
-            installZip(ASSET_NATIVES, nativesDir(), stamp, makeExecutables = false)
-            installZip(ASSET_SHIMS, shimsDir(), stamp, makeExecutables = false)
-        }.onFailure { err -> AppLog.e(TAG, "فشل تجهيز الـ Runtime: ${err.message}", err) }
-
-        @Suppress("DEPRECATION")
-        private fun installStamp(): String =
-            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
-
-        private fun installZip(
-            asset: String,
-            dest: File,
-            stamp: String,
-            makeExecutables: Boolean
-        ) {
-            val marker = File(dest, ".installed")
-            if (marker.isFile && marker.readText() == stamp) {
-                AppLog.i(TAG, "$asset محدّث، تخطي")
-                return
-            }
-            AppLog.i(TAG, "فك $asset إلى ${dest.absolutePath}")
-            dest.parentFile?.mkdirs()
-            val tmp = File(dest.parentFile, dest.name + ".tmp")
-            tmp.deleteRecursively()
-            tmp.mkdirs()
-            val tmpPrefix = tmp.canonicalPath + File.separator
-            try {
-                context.assets.open(asset).use { raw ->
-                    ZipInputStream(raw.buffered()).use { zin ->
-                        var entry = zin.nextEntry
-                        while (entry != null) {
-                            val out = File(tmp, entry.name)
-                            require(out.canonicalPath.startsWith(tmpPrefix)) { "مسار zip غير آمن: ${entry.name}" }
-                            if (entry.isDirectory) {
-                                out.mkdirs()
-                            } else {
-                                out.parentFile?.mkdirs()
-                                out.outputStream().use { zin.copyTo(it) }
-                                if (makeExecutables) {
-                                    out.setExecutable(true, false)
-                                }
-                            }
-                            zin.closeEntry()
-                            entry = zin.nextEntry
-                        }
-                    }
-                }
-            } catch (ex: FileNotFoundException) {
-                tmp.deleteRecursively()
-                throw IllegalStateException("الملف $asset غير موجود داخل الـ APK", ex)
-            }
-            File(tmp, ".installed").writeText(stamp)
-            dest.deleteRecursively()
-            check(tmp.renameTo(dest)) { "فشل نقل ${tmp.absolutePath} إلى ${dest.absolutePath}" }
-        }
-    }
-    EOF
-
-    cat << 'EOF' > app/src/main/java/com/solimes/launcher/ui/GameWindowActivity.kt
-    package com.solimes.launcher.ui
-
-    import android.app.Activity
-    import android.os.Build
-    import android.os.Bundle
-    import android.view.SurfaceHolder
-    import android.view.SurfaceView
-    import android.view.View
-    import android.view.WindowInsets
-    import android.view.WindowInsetsController
-    import android.view.WindowManager
-    import com.solimes.launcher.core.AppLog
-    import com.solimes.launcher.core.LwjglBridge
-    import java.util.concurrent.atomic.AtomicBoolean
-
-    class GameWindowActivity : Activity(), SurfaceHolder.Callback {
-
-        private companion object {
-            const val TAG = "GameWindow"
-        }
-
-        private val started = AtomicBoolean(false)
-
-        override fun onCreate(savedInstanceState: Bundle?) {
-            super.onCreate(savedInstanceState)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            val view = SurfaceView(this)
-            view.holder.addCallback(this)
-            view.isFocusable = true
-            view.isFocusableInTouchMode = true
-            setContentView(view)
-            hideSystemUi()
-        }
-
-        override fun onWindowFocusChanged(hasFocus: Boolean) {
-            super.onWindowFocusChanged(hasFocus)
-            if (hasFocus) hideSystemUi()
-        }
-
-        @Suppress("DEPRECATION")
-        private fun hideSystemUi() {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.insetsController?.let { controller ->
-                    controller.hide(WindowInsets.Type.systemBars())
-                    controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility =
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                        View.SYSTEM_UI_FLAG_FULLSCREEN or
-                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            }
-        }
-
-        override fun surfaceCreated(holder: SurfaceHolder) {
-            if (started.compareAndSet(false, true)) {
-                runCatching {
-                    LwjglBridge.nativeSetSurface(holder.surface)
-                }.onFailure { err ->
-                    AppLog.w(TAG, "تعذر ربط Surface: ${err.message}")
-                }
-            }
-        }
-
-        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            runCatching {
-                LwjglBridge.nativeSetSurface(holder.surface)
-            }
-        }
-
-        override fun surfaceDestroyed(holder: SurfaceHolder) {
-            AppLog.i(TAG, "تم إتلاف Surface")
-        }
-    }
-    EOF
+                  started = true
+                  logFile.parentFile?.mkdirs()
+                  AppLog.i(TAG, "تشغيل JVM: flags=${flags.size}, classpath=${classpath.size}, main
