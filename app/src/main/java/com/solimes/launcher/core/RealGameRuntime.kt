@@ -2,49 +2,70 @@ package com.solimes.launcher.core
 
 import android.content.Context
 import android.util.Log
-import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
-import java.util.Properties
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 
-const val RELEASE_BASE_URL: String =
-    "https://github.com/Solimes-launcher/Solimes-luncher/releases/download/runtime-v1"
+class RealGameRuntime(private val context: Context) {
 
-private val EXPECTED_SHA256: Map<RuntimePackage, String> = mapOf(
-    RuntimePackage.JRE8 to "",
-    RuntimePackage.NATIVES to "",
-    RuntimePackage.SHIMS to ""
-)
+    companion object {
+        private const val TAG = "RealGameRuntime"
+    }
 
-enum class RuntimePackage(
-    val zipName: String,
-    val relativeDir: String,
-    val displayName: String
-) {
-    JRE8("jre8-arm64.zip", "runtime/java-8", "Java 8 (arm64)"),
-    NATIVES("natives-arm64.zip", "runtime/natives/arm64-v8a", "Native libraries (LWJGL / GL)"),
-    SHIMS("shims.zip", "runtime/shims", "Shims")
+    val installer: RuntimeInstaller = RuntimeInstaller(context)
+
+    fun isReady(): Boolean = installer.isInstalled()
+
+    fun missingSummary(): String? = installer.describeProblems()
+
+    fun ensureReady(
+        force: Boolean = false,
+        onProgress: (InstallProgress) -> Unit = {}
+    ) {
+        installer.ensureInstalled(force = force, onProgress = onProgress)
+    }
+
+    fun buildEnvironment(
+        gameDir: File = File(context.filesDir, "game"),
+        extraEnv: Map<String, String> = emptyMap()
+    ): Map<String, String> {
+        val javaHome = installer.javaHome()
+        val nativesDir = installer.nativesDir()
+        val shimsDir = installer.shimsDir()
+
+        val ldLibraryPath = listOf(
+            File(javaHome, "lib/aarch64/jli").absolutePath,
+            File(javaHome, "lib/aarch64/server").absolutePath,
+            File(javaHome, "lib/aarch64").absolutePath,
+            nativesDir.absolutePath,
+            shimsDir.absolutePath
+        ).joinToString(":")
+
+        return buildMap {
+            put("HOME", context.filesDir.absolutePath)
+            put("JAVA_HOME", javaHome.absolutePath)
+            put("SOLIMES_GAME_DIR", gameDir.absolutePath)
+            put("SOLIMES_NATIVES_DIR", nativesDir.absolutePath)
+            put("SOLIMES_SHIMS_DIR", shimsDir.absolutePath)
+            put("LD_LIBRARY_PATH", ldLibraryPath)
+            put("PATH", "${File(javaHome, "bin").absolutePath}:/system/bin:/vendor/bin")
+            putAll(extraEnv)
+        }
+    }
+
+    fun prepareLaunch(
+        gameDir: File = File(context.filesDir, "game"),
+        forceReinstall: Boolean = false,
+        onProgress: (InstallProgress) -> Unit = {}
+    ): Map<String, String> {
+        ensureReady(force = forceReinstall, onProgress = onProgress)
+        if (!gameDir.exists()) {
+            gameDir.mkdirs()
+        }
+        val env = buildEnvironment(gameDir = gameDir)
+        Log.d(TAG, "Runtime prepared. JAVA_HOME=${env["JAVA_HOME"]}, GAME_DIR=${env["SOLIMES_GAME_DIR"]}")
+        return env
+    }
+
+    fun cancelPreparation() {
+        installer.cancel()
+    }
 }
-
-enum class InstallStage { CHECKING, DOWNLOADING, VERIFYING, EXTRACTING, FINALIZING, DONE }
-
-data class InstallProgress(
-    val pkg: RuntimePackage,
-    val stage: InstallStage,
-    val bytesDone: Long,
-    val bytesTotal: Long,
-    val packageIndex: Int,
-    val packageCount: Int
-) {
-    val fraction: Float
-        get() = if (bytesTotal > 0) (bytesDone.toFloat() /
