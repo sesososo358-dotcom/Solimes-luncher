@@ -89,4 +89,34 @@ class RuntimeInstaller(private val context: Context) {
     private val baseDir: File get() = context.filesDir
     private val downloadsDir: File get() = File(baseDir, "runtime/.downloads")
 
-    fun targetDir(pkg: RuntimePackage): File = File(baseDir, pkg.
+    fun targetDir(pkg: RuntimePackage): File = File(baseDir, pkg.relativeDir)
+    fun javaHome(): File = targetDir(RuntimePackage.JRE8)
+    fun nativesDir(): File = targetDir(RuntimePackage.NATIVES)
+    fun shimsDir(): File = targetDir(RuntimePackage.SHIMS)
+
+    fun localZipCandidates(pkg: RuntimePackage): List<File> = listOfNotNull(
+        context.getExternalFilesDir(null)?.let { File(it, "solimes/packages/${pkg.zipName}") },
+        File(baseDir, "solimes/packages/${pkg.zipName}")
+    )
+
+    fun cancel() {
+        cancelled = true
+    }
+
+    fun isInstalled(pkg: RuntimePackage): Boolean {
+        val dir = targetDir(pkg)
+        if (!dir.isDirectory) return false
+        if (!File(dir, MARKER_NAME).isFile) return false
+        return validateContents(pkg, dir) == null
+    }
+
+    fun isInstalled(): Boolean = RuntimePackage.values().all { isInstalled(it) }
+
+    fun missingPackages(): List<RuntimePackage> =
+        RuntimePackage.values().filter { !isInstalled(it) }
+
+    fun describeProblems(): String? {
+        val problems = RuntimePackage.values().mapNotNull { pkg ->
+            val dir = targetDir(pkg)
+            when {
+                !dir.isDirectory ->
