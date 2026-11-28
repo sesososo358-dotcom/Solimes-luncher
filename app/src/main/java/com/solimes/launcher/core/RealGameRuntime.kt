@@ -1,267 +1,151 @@
 package com.solimes.launcher.core.runtime
 
 import android.content.Context
-import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
-import java.util.zip.ZipInputStream
 
-enum class RuntimePackage(
-    val zipName: String,
-    val relativeDir: String,
-    val displayName: String
-) {
-    JRE17("jre17-arm64.zip", "runtime/java-17", "Java 17 (arm64)"),
-    NATIVES("natives-arm64.zip", "runtime/natives/arm64-v8a", "Native libraries (LWJGL / GL)"),
-    SHIMS("shims.zip", "runtime/shims", "Shims")
-}
-
-data class RuntimeInstallProgress(
-    val currentPackage: RuntimePackage,
-    val packageIndex: Int,
-    val totalPackages: Int,
-    val stage: String,
-    val bytesDownloaded: Long,
-    val totalBytes: Long
-)
-
-class RuntimeInstaller(
+/**
+ * RealGameRuntime
+ *
+ * يوفّر مسارات بيئة التشغيل الحقيقية (Java 17 + natives + shims) لـ arm64-v8a،
+ * ويبني متغيرات البيئة اللازمة لتشغيل اللعبة.
+ *
+ * الاعتماد الأساسي: RuntimeInstaller (هو المسؤول عن التنزيل/الفك/التحقق).
+ * هذه الفئة للقراءة وبناء البيئة فقط، ولا تنزّل شيئًا بنفسها.
+ */
+class RealGameRuntime(
     private val context: Context,
-    private val releaseBaseUrl: String =
-        "https://github.com/YOUR_USERNAME/YOUR_REPO/releases/download/runtime-v1"
+    private val installer: RuntimeInstaller,
 ) {
 
     companion object {
-        // ضع هنا قيم SHA-256 الحقيقية لكل ملف ZIP بعد رفعه إذا أردت التحقق الصارم،
-        // أو اترك القيمة فارغة لتجاوز التحقق أثناء الاختبار.
-        val EXPECTED_SHA256: Map<RuntimePackage, String> = mapOf(
-            RuntimePackage.JRE17 to "",
-            RuntimePackage.NATIVES to "",
-            RuntimePackage.SHIMS to ""
+        const val ABI = "arm64-v8a"
+
+        const val ENV_JAVA_HOME = "JAVA_HOME"
+        const val ENV_SOLIMES_JAVA_HOME = "SOLIMES_JAVA_HOME"
+        const val ENV_SOLIMES_NATIVES_DIR = "SOLIMES_NATIVES_DIR"
+        const val ENV_SOLIMES_SHIMS_DIR = "SOLIMES_SHIMS_DIR"
+        const val ENV_LD_LIBRARY_PATH = "LD_LIBRARY_PATH"
+
+        /** الحزمة الأساسية للجافا (بدلًا من JRE8). */
+        val PRIMARY_JAVA_PACKAGE: RuntimePackage = RuntimePackage.JRE17
+    }
+
+    // ---------------------------------------------------------------------
+    // المسارات
+    // ---------------------------------------------------------------------
+
+    private val runtimeRoot: File
+        get() = File(context.filesDir, "runtime")
+
+    /** files/runtime/java-17 */
+    fun javaHome(): File = File(runtimeRoot, "java-17")
+
+    /** files/runtime/java-17/bin/java */
+    fun javaExecutable(): File = File(javaHome(), "bin/java")
+
+    /** files/runtime/natives/arm64-v8a */
+    fun nativesDir(): File = File(runtimeRoot, "natives/$ABI")
+
+    /** files/runtime/shims */
+    fun shimsDir(): File = File(runtimeRoot, "shims")
+
+    // ---------------------------------------------------------------------
+    // الحالة
+    // ---------------------------------------------------------------------
+
+    /** هل حزمة الجافا الأساسية مثبّتة وملف java قابل للتنفيذ؟ */
+    fun isJavaReady(): Boolean =
+        installer.isInstalled(PRIMARY_JAVA_PACKAGE) &&
+            javaExecutable().let { it.isFile && it.canExecute() }
+
+    fun isNativesReady(): Boolean =
+        installer.isInstalled(RuntimePackage.NATIVES) && nativesDir().isDirectory
+
+    fun isShimsReady(): Boolean =
+        installer.isInstalled(RuntimePackage.SHIMS) && shimsDir().isDirectory
+
+    fun isReady(): Boolean = isJavaReady() && isNativesReady() && isShimsReady()
+
+    /** الحزم الناقصة، لتمريرها إلى RuntimeInstaller عند الحاجة. */
+    fun missingPackages(): List<RuntimePackage> = buildList {
+        if (!isJavaReady()) add(PRIMARY_JAVA_PACKAGE)
+        if (!isNativesReady()) add(RuntimePackage.NATIVES)
+        if (!isShimsReady()) add(RuntimePackage.SHIMS)
+    }
+
+    // ---------------------------------------------------------------------
+    // متغيرات البيئة
+    // ---------------------------------------------------------------------
+
+    /**
+     * يبني خريطة متغيرات البيئة لعملية اللعبة.
+     *
+     * @param base متغيرات البيئة الحالية (افتراضيًا System.getenv()).
+     * @param extraLibraryDirs مجلدات مكتبات إضافية (مثلًا مجلد مكتبات GL/LWJGL
+     *        الذي سيُربط لاحقًا) تُدمج في LD_LIBRARY_PATH بعد مسارات المشروع.
+     * @param extraEnv متغيرات إضافية تُطبَّق في النهاية وتتغلب على ما سبق
+     *        (باستثناء LD_LIBRARY_PATH الذي يبقى مدموجًا).
+     */
+    fun buildEnvironment(
+        base: Map<String, String> = System.getenv(),
+        extraLibraryDirs: List<File> = emptyList(),
+        extraEnv: Map<String, String> = emptyMap(),
+    ): MutableMap<String, String> {
+        val env = LinkedHashMap<String, String>(base)
+
+        val home = javaHome().absolutePath
+        env[ENV_JAVA_HOME] = home
+        env[ENV_SOLIMES_JAVA_HOME] = home
+        env[ENV_SOLIMES_NATIVES_DIR] = nativesDir().absolutePath
+        env[ENV_SOLIMES_SHIMS_DIR] = shimsDir().absolutePath
+
+        env[ENV_LD_LIBRARY_PATH] = mergeLibraryPath(
+            existing = base[ENV_LD_LIBRARY_PATH],
+            dirs = projectLibraryDirs() + extraLibraryDirs.map { it.absolutePath },
         )
+
+        extraEnv.forEach { (k, v) ->
+            if (k != ENV_LD_LIBRARY_PATH) env[k] = v
+        }
+        return env
     }
 
-    private val baseRuntimeRoot: File
-        get() = File(context.filesDir, "solimes_runtime").apply { mkdirs() }
-
-    private val downloadCacheDir: File
-        get() = File(context.cacheDir, "runtime_downloads").apply { mkdirs() }
-
-    fun targetDir(pkg: RuntimePackage): File =
-        File(baseRuntimeRoot, pkg.relativeDir).apply { mkdirs() }
-
-    fun javaHome(): File = targetDir(RuntimePackage.JRE17)
-
-    fun nativesDir(): File = targetDir(RuntimePackage.NATIVES)
-
-    fun shimsDir(): File = targetDir(RuntimePackage.SHIMS)
-
-    fun isPackageInstalled(pkg: RuntimePackage): Boolean {
-        val dir = targetDir(pkg)
-        if (!dir.exists() || !dir.isDirectory) return false
-
-        return when (pkg) {
-            RuntimePackage.JRE17 -> {
-                val javaBin = File(dir, "bin/java")
-                val libJvm = File(dir, "lib/aarch64/server/libjvm.so")
-                val altLibJvm = File(dir, "lib/server/libjvm.so")
-                javaBin.exists() && (libJvm.exists() || altLibJvm.exists() || dir.listFiles()?.isNotEmpty() == true)
-            }
-            RuntimePackage.NATIVES,
-            RuntimePackage.SHIMS -> {
-                val files = dir.walkTopDown().filter { it.isFile }.toList()
-                files.isNotEmpty()
-            }
-        }
+    /** نسخة جاهزة لـ ProcessBuilder.environment(). */
+    fun applyTo(builder: ProcessBuilder, extraLibraryDirs: List<File> = emptyList()) {
+        val target = builder.environment()
+        val built = buildEnvironment(base = target.toMap(), extraLibraryDirs = extraLibraryDirs)
+        target.clear()
+        target.putAll(built)
     }
 
-    fun isAllInstalled(): Boolean =
-        RuntimePackage.entries.all { isPackageInstalled(it) }
-
-    fun installAll(
-        forceReinstall: Boolean = false,
-        onProgress: ((RuntimeInstallProgress) -> Unit)? = null
-    ): Result<Unit> = runCatching {
-        val packages = RuntimePackage.entries
-        packages.forEachIndexed { index, pkg ->
-            val pkgNum = index + 1
-            if (!forceReinstall && isPackageInstalled(pkg)) {
-                onProgress?.invoke(
-                    RuntimeInstallProgress(
-                        currentPackage = pkg,
-                        packageIndex = pkgNum,
-                        totalPackages = packages.size,
-                        stage = "مثبّت مسبقاً: ${pkg.displayName}",
-                        bytesDownloaded = 0L,
-                        totalBytes = 0L
-                    )
-                )
-                return@forEachIndexed
-            }
-
-            val zipFile = File(downloadCacheDir, pkg.zipName)
-            downloadFile(
-                urlStr = "$releaseBaseUrl/${pkg.zipName}",
-                outFile = zipFile
-            ) { downloaded, total ->
-                onProgress?.invoke(
-                    RuntimeInstallProgress(
-                        currentPackage = pkg,
-                        packageIndex = pkgNum,
-                        totalPackages = packages.size,
-                        stage = "جاري تحميل ${pkg.displayName}...",
-                        bytesDownloaded = downloaded,
-                        totalBytes = total
-                    )
-                )
-            }
-
-            val expectedHash = EXPECTED_SHA256[pkg].orEmpty().trim()
-            if (expectedHash.isNotEmpty()) {
-                onProgress?.invoke(
-                    RuntimeInstallProgress(
-                        currentPackage = pkg,
-                        packageIndex = pkgNum,
-                        totalPackages = packages.size,
-                        stage = "جاري التحقق من سلامة ${pkg.zipName}...",
-                        bytesDownloaded = zipFile.length(),
-                        totalBytes = zipFile.length()
-                    )
-                )
-                val actualHash = sha256(zipFile)
-                check(actualHash.equals(expectedHash, ignoreCase = true)) {
-                    "فشل التحقق من SHA-256 للملف ${pkg.zipName}. المتوقع: $expectedHash، الفعلي: $actualHash"
-                }
-            }
-
-            onProgress?.invoke(
-                RuntimeInstallProgress(
-                    currentPackage = pkg,
-                    packageIndex = pkgNum,
-                    totalPackages = packages.size,
-                    stage = "جاري فك ضغط ${pkg.displayName}...",
-                    bytesDownloaded = zipFile.length(),
-                    totalBytes = zipFile.length()
-                )
-            )
-
-            val destDir = targetDir(pkg)
-            if (destDir.exists()) {
-                destDir.deleteRecursively()
-            }
-            destDir.mkdirs()
-
-            extractZip(zipFile, destDir)
-
-            if (pkg == RuntimePackage.JRE17) {
-                makeExecutables(destDir)
-            }
-
-            if (!isPackageInstalled(pkg)) {
-                error("اكتمل فك ضغط ${pkg.zipName} ولكن لم يتم العثور على الملفات المتوقعة في ${destDir.absolutePath}")
-            }
-        }
+    /** مسارات المكتبات الخاصة بالمشروع، بالترتيب: natives ثم shims ثم مكتبات JRE. */
+    private fun projectLibraryDirs(): List<String> {
+        val home = javaHome()
+        return listOf(
+            nativesDir(),
+            shimsDir(),
+            File(home, "lib"),
+            File(home, "lib/server"),
+            File(home, "lib/jli"),
+        ).map { it.absolutePath }
     }
 
-    private fun downloadFile(
-        urlStr: String,
-        outFile: File,
-        onChunk: (downloaded: Long, total: Long) -> Unit
-    ) {
-        val url = URL(urlStr)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "SolimesLauncher-Android")
-        }
-
-        try {
-            conn.connect()
-            val responseCode = conn.responseCode
-            check(responseCode in 200..299) {
-                "فشل تحميل الملف من $urlStr (رمز الاستجابة: $responseCode)"
-            }
-
-            val totalBytes = conn.contentLengthLong
-            var downloadedBytes = 0L
-
-            BufferedInputStream(conn.inputStream).use { input ->
-                FileOutputStream(outFile).use { output ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
-                        onChunk(downloadedBytes, totalBytes)
-                    }
-                    output.flush()
-                }
-            }
-        } finally {
-            conn.disconnect()
-        }
+    /**
+     * يدمج المسارات دون تكرار مع الحفاظ على الترتيب:
+     * مسارات المشروع أولًا، ثم ما كان موجودًا مسبقًا في LD_LIBRARY_PATH.
+     */
+    private fun mergeLibraryPath(existing: String?, dirs: List<String>): String {
+        val merged = LinkedHashSet<String>()
+        dirs.forEach { d -> normalize(d)?.let(merged::add) }
+        existing
+            ?.split(':')
+            ?.forEach { d -> normalize(d)?.let(merged::add) }
+        return merged.joinToString(":")
     }
 
-    private fun extractZip(zipFile: File, destDir: File) {
-        val canonicalDest = destDir.canonicalPath
-        ZipInputStream(BufferedInputStream(FileInputStreamSafe(zipFile))).use { zipIn ->
-            var entry = zipIn.nextEntry
-            while (entry != null) {
-                val outFile = File(destDir, entry.name)
-                val canonicalOut = outFile.canonicalPath
-                check(canonicalOut.startsWith("$canonicalDest${File.separator}") || canonicalOut == canonicalDest) {
-                    "مسار غير آمن داخل ملف ZIP: ${entry.name}"
-                }
-
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { fos ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val read = zipIn.read(buffer)
-                            if (read == -1) break
-                            fos.write(buffer, 0, read)
-                        }
-                        fos.flush()
-                    }
-                }
-                zipIn.closeEntry()
-                entry = zipIn.nextEntry
-            }
-        }
-    }
-
-    private fun FileInputStreamSafe(file: File) = file.inputStream()
-
-    private fun makeExecutables(javaDir: File) {
-        val binDir = File(javaDir, "bin")
-        if (binDir.exists() && binDir.isDirectory) {
-            binDir.listFiles()?.forEach { file ->
-                if (file.isFile) {
-                    file.setExecutable(true, false)
-                }
-            }
-        }
-    }
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(8192)
-            while (true) {
-                val read = input.read(buffer)
-                if (read == -1) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+    private fun normalize(path: String): String? {
+        val p = path.trim()
+        if (p.isEmpty()) return null
+        return if (p.length > 1) p.trimEnd('/') else p
     }
 }
