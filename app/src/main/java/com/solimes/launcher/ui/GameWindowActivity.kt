@@ -3,13 +3,13 @@ package com.solimes.launcher.ui
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import com.solimes.launcher.core.AppLog
 import com.solimes.launcher.core.LwjglBridge
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,7 +58,7 @@ class GameWindowActivity : Activity(), SurfaceHolder.Callback {
             runCatching {
                 LwjglBridge.nativeSetSurface(holder.surface)
             }.onFailure { err ->
-                AppLog.w(TAG, "تعذر ربط Surface: ${err.message}")
+                Log.w(TAG, "تعذر ربط Surface: ${err.message}")
             }
         }
     }
@@ -70,6 +70,6 @@ class GameWindowActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        AppLog.i(TAG, "تم إتلاف Surface")
+        Log.i(TAG, "تم إتلاف Surface")
     }
 }
