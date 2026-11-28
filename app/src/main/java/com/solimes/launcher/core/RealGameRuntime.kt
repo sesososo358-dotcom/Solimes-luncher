@@ -1,141 +1,191 @@
 package com.solimes.launcher.core
 
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import com.solimes.launcher.ui.GameWindowActivity
+import android.util.Log
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
-class RealGameRuntime(private val context: Context) : GameRuntime {
+const val RELEASE_BASE_URL: String =
+    "https://github.com/Solimes-launcher/Solimes-luncher/releases/download/runtime-v1"
 
-    override val name: String = "Solimes Native Runtime (arm64-v8a)"
+private val EXPECTED_SHA256: Map<RuntimePackage, String> = mapOf(
+    RuntimePackage.JRE8 to "",
+    RuntimePackage.NATIVES to "",
+    RuntimePackage.SHIMS to ""
+)
+
+enum class RuntimePackage(
+    val zipName: String,
+    val relativeDir: String,
+    val displayName: String
+) {
+    JRE8("jre8-arm64.zip", "runtime/java-8", "Java 8 (arm64)"),
+    NATIVES("natives-arm64.zip", "runtime/natives/arm64-v8a", "Native libraries (LWJGL / GL)"),
+    SHIMS("shims.zip", "runtime/shims", "Shims")
+}
+
+enum class InstallStage { CHECKING, DOWNLOADING, VERIFYING, EXTRACTING, FINALIZING, DONE }
+
+data class InstallProgress(
+    val pkg: RuntimePackage,
+    val stage: InstallStage,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+    val packageIndex: Int,
+    val packageCount: Int
+) {
+    val fraction: Float
+        get() = if (bytesTotal > 0) (bytesDone.toFloat() / bytesTotal).coerceIn(0f, 1f) else -1f
+
+    val overallFraction: Float
+        get() {
+            val f = if (fraction < 0f) 0f else fraction
+            return ((packageIndex + f) / packageCount).coerceIn(0f, 1f)
+        }
+}
+
+class RuntimeInstallException(
+    val pkg: RuntimePackage?,
+    message: String,
+    cause: Throwable? = null
+) : IOException(
+    (if (pkg != null) "[${pkg.displayName}] " else "") + message,
+    cause
+)
+
+class InstallCancelledException : RuntimeException("Runtime installation cancelled")
+
+class RuntimeInstaller(private val context: Context) {
 
     companion object {
-        private const val ABI = "arm64-v8a"
+        private const val TAG = "RuntimeInstaller"
+        private const val BUFFER_SIZE = 64 * 1024
+        private const val CONNECT_TIMEOUT_MS = 15_000
+        private const val READ_TIMEOUT_MS = 30_000
+        private const val MAX_REDIRECTS = 6
+        private const val MAX_ENTRIES = 100_000
+        private const val MAX_TOTAL_BYTES = 2L * 1024 * 1024 * 1024
+        private const val MIN_FREE_MARGIN = 64L * 1024 * 1024
+        private const val MARKER_NAME = ".solimes-installed"
 
-        const val EXTRA_JAVA_MAJOR = "solimes.javaMajor"
-        const val EXTRA_JAVA_HOME = "solimes.javaHome"
-        const val EXTRA_MAIN_CLASS = "solimes.mainClass"
-        const val EXTRA_CLASSPATH = "solimes.classpath"
-        const val EXTRA_JVM_ARGS = "solimes.jvmArgs"
-        const val EXTRA_GAME_ARGS = "solimes.gameArgs"
-        const val EXTRA_GAME_DIR = "solimes.gameDir"
-        const val EXTRA_NATIVE_DIRS = "solimes.nativeDirs"
-
-        private val REQUIRED_NATIVES = listOf("libgl4es.so", "liblwjgl.so")
+        private val LOCK = Any()
     }
 
     @Volatile
-    var lastUnavailableReason: String? = null
-        private set
+    private var cancelled = false
 
-    private fun javaHome(major: Int) = File(context.filesDir, "runtime/java-$major")
-    private fun appNativeDir() = File(context.applicationInfo.nativeLibraryDir)
-    private fun extraNativeDir() = File(context.filesDir, "runtime/natives/$ABI")
+    private val baseDir: File get() = context.filesDir
+    private val downloadsDir: File get() = File(baseDir, "runtime/.downloads")
 
-    private fun findNative(fileName: String): File? =
-        listOf(appNativeDir(), extraNativeDir())
-            .map { File(it, fileName) }
-            .firstOrNull { it.isFile && it.length() > 0L }
+    fun targetDir(pkg: RuntimePackage): File = File(baseDir, pkg.relativeDir)
+    fun javaHome(): File = targetDir(RuntimePackage.JRE8)
+    fun nativesDir(): File = targetDir(RuntimePackage.NATIVES)
+    fun shimsDir(): File = targetDir(RuntimePackage.SHIMS)
 
-    private fun toStringList(value: Any?): List<String> = when (value) {
-        null -> emptyList()
-        is Collection<*> -> value.mapNotNull { it?.toString() }.filter { it.isNotBlank() }
-        is Array<*> -> value.mapNotNull { it?.toString() }.filter { it.isNotBlank() }
-        else -> value.toString()
-            .split(File.pathSeparatorChar, ';', '\n')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
+    fun localZipCandidates(pkg: RuntimePackage): List<File> = listOfNotNull(
+        context.getExternalFilesDir(null)?.let { File(it, "solimes/packages/${pkg.zipName}") },
+        File(baseDir, "solimes/packages/${pkg.zipName}")
+    )
+
+    fun cancel() {
+        cancelled = true
     }
 
-    private fun check(major: Int): String? {
-        if (Build.SUPPORTED_ABIS.none { it == ABI }) {
-            return "Unsupported ABI: device does not support $ABI"
-        }
-
-        val home = javaHome(major)
-        if (!home.isDirectory) {
-            return "بيئة Java $major غير موجودة: ${home.absolutePath}"
-        }
-        if (!File(home, "lib/rt.jar").isFile) {
-            return "lib/rt.jar غير موجود (Java 8)"
-        }
-        if (JavaLayout.libjli(home) == null) {
-            return "libjli.so غير موجود تحت lib/aarch64"
-        }
-        if (JavaLayout.libjvm(home) == null) {
-            return "libjvm.so غير موجود تحت lib/aarch64/server"
-        }
-
-        val missingLibs = REQUIRED_NATIVES.filter { findNative(it) == null }
-        if (missingLibs.isNotEmpty()) {
-            return "Missing native libraries ($ABI): ${missingLibs.joinToString()}"
-        }
-
-        return null
+    fun isInstalled(pkg: RuntimePackage): Boolean {
+        val dir = targetDir(pkg)
+        if (!dir.isDirectory) return false
+        if (!File(dir, MARKER_NAME).isFile) return false
+        return validateContents(pkg, dir) == null
     }
 
-    override fun isAvailable(): Boolean {
-        val reason = check(8)
-        lastUnavailableReason = reason
-        if (reason != null) {
-            AppLog.add(1, "Runtime unavailable: $reason")
-            return false
+    fun isInstalled(): Boolean = RuntimePackage.values().all { isInstalled(it) }
+
+    fun missingPackages(): List<RuntimePackage> =
+        RuntimePackage.values().filter { !isInstalled(it) }
+
+    fun describeProblems(): String? {
+        val problems = RuntimePackage.values().mapNotNull { pkg ->
+            val dir = targetDir(pkg)
+            when {
+                !dir.isDirectory -> "${pkg.displayName}: not installed"
+                !File(dir, MARKER_NAME).isFile -> "${pkg.displayName}: incomplete install"
+                else -> validateContents(pkg, dir)?.let { "${pkg.displayName}: missing$it" }
+            }
         }
-        return true
+        return if (problems.isEmpty()) null else problems.joinToString("\n")
     }
 
-    override fun launch(spec: LaunchSpec): Result<Unit> = runCatching {
-        RuntimeInstaller(context).ensureInstalled().getOrThrow()
-
-        AppLog.add(0, "Preparing launch: java=${spec.javaMajor}, mainClass=${spec.mainClass}")
-
-        val reason = check(spec.javaMajor)
-        lastUnavailableReason = reason
-        if (reason != null) {
-            AppLog.add(2, "Runtime check failed: $reason")
-            error(reason)
-        }
-
-        val home = javaHome(spec.javaMajor)
-        val gameDir = File(spec.workDir.toString()).apply { mkdirs() }
-        check(gameDir.isDirectory) { "Failed to create game directory: ${gameDir.absolutePath}" }
-
-        val classpathEntries = toStringList(spec.classpath)
-        val missingCp = classpathEntries.filterNot { File(it).isFile }
-        require(missingCp.isEmpty()) {
-            "Missing classpath entries (${missingCp.size}): ${missingCp.first()}"
-        }
-
-        val nativeDirs = listOf(appNativeDir(), extraNativeDir())
-            .filter { it.isDirectory }
-            .map { it.absolutePath }
-
-        val nativePathValue = nativeDirs.joinToString(File.pathSeparator)
-        val jvmArgs = buildList {
-            addAll(toStringList(spec.jvmArgs))
-            add("-Djava.home=${home.absolutePath}")
-            add("-Djava.library.path=$nativePathValue")
-            add("-Dorg.lwjgl.librarypath=$nativePathValue")
-        }
-        val gameArgs = toStringList(spec.gameArgs)
-
-        val intent = Intent(context, GameWindowActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            setPackage(context.packageName)
-            putExtra(EXTRA_JAVA_MAJOR, spec.javaMajor)
-            putExtra(EXTRA_JAVA_HOME, home.absolutePath)
-            putExtra(EXTRA_MAIN_CLASS, spec.mainClass)
-            putExtra(EXTRA_CLASSPATH, classpathEntries.toTypedArray())
-            putExtra(EXTRA_JVM_ARGS, jvmArgs.toTypedArray())
-            putExtra(EXTRA_GAME_ARGS, gameArgs.toTypedArray())
-            putExtra(EXTRA_GAME_DIR, gameDir.absolutePath)
-            putExtra(EXTRA_NATIVE_DIRS, nativeDirs.toTypedArray())
-        }
-
-        AppLog.add(0, "Starting GameWindowActivity")
-        context.startActivity(intent)
-    }.onFailure { err ->
-        AppLog.add(2, "Launch failed: ${err.message}")
+    fun ensureInstalled(
+        force: Boolean = false,
+        onProgress: (InstallProgress) -> Unit = {}
+    ) {
+        if (!force && isInstalled()) return
+        installAll(force = force, onProgress = onProgress)
     }
-}
+
+    fun installAll(
+        force: Boolean = false,
+        onProgress: (InstallProgress) -> Unit = {}
+    ) {
+        cancelled = false
+        val packages = RuntimePackage.values()
+        packages.forEachIndexed { index, pkg ->
+            installPackage(pkg, null, force, index, packages.size, onProgress)
+        }
+    }
+
+    fun installPackage(
+        pkg: RuntimePackage,
+        localZip: File? = null,
+        force: Boolean = false,
+        packageIndex: Int = 0,
+        packageCount: Int = 1,
+        onProgress: (InstallProgress) -> Unit = {}
+    ) {
+        synchronized(LOCK) {
+            val throttle = Throttle()
+            fun report(stage: InstallStage, done: Long, total: Long, always: Boolean = false) {
+                if (always || throttle.ready()) {
+                    onProgress(InstallProgress(pkg, stage, done, total, packageIndex, packageCount))
+                }
+            }
+
+            val target = targetDir(pkg)
+            val parent = target.parentFile
+                ?: throw RuntimeInstallException(pkg, "Invalid target path: $target")
+            val tmp = File(parent, target.name + ".tmp")
+            val old = File(parent, target.name + ".old")
+            val part = File(downloadsDir, pkg.zipName + ".part")
+
+            report(InstallStage.CHECKING, 0, 0, always = true)
+            recoverLeftovers(target, tmp, old)
+
+            if (!force && isInstalled(pkg)) {
+                report(InstallStage.DONE, 1, 1, always = true)
+                return@synchronized
+            }
+
+            try {
+                parent.mkdirs()
+                downloadsDir.mkdirs()
+                checkCancelled()
+
+                var zip: File? = null
+                var info: ZipInfo? = null
+
+                val local = localZip ?: localZipCandidates(pkg).firstOrNull { it.isFile && it.length() > 0 }
+                if (local != null) {
+                    try {
+                        report
