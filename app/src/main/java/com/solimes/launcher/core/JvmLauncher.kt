@@ -1,5 +1,6 @@
 package com.solimes.launcher.core
 
+import android.util.Log
 import java.io.File
 
 object JavaLayout {
@@ -89,7 +90,7 @@ object JvmLauncher {
 
         started = true
         logFile.parentFile?.mkdirs()
-        AppLog.i(TAG, "تشغيل JVM: flags=${flags.size}, classpath=${classpath.size}, main=$mainClass")
+        Log.i(TAG, "تشغيل JVM: flags=${flags.size}, classpath=${classpath.size}, main=$mainClass")
         return nativeRun(
             workDir.absolutePath,
             logFile.absolutePath,
