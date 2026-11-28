@@ -59,6 +59,8 @@ class RuntimeInstaller(
 
     fun shimsDir(): File = targetDir(RuntimePackage.SHIMS)
 
+    fun isInstalled(pkg: RuntimePackage): Boolean = isPackageInstalled(pkg)
+
     fun isPackageInstalled(pkg: RuntimePackage): Boolean {
         val dir = targetDir(pkg)
         if (!dir.exists() || !dir.isDirectory) return false
