@@ -1,6 +1,7 @@
 package com.solimes.launcher.core
 
 import android.content.Context
+import android.util.Log
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.zip.ZipInputStream
@@ -24,7 +25,7 @@ class RuntimeInstaller(private val context: Context) {
         installZip(ASSET_JRE, javaHome8(), stamp, makeExecutables = true)
         installZip(ASSET_NATIVES, nativesDir(), stamp, makeExecutables = false)
         installZip(ASSET_SHIMS, shimsDir(), stamp, makeExecutables = false)
-    }.onFailure { err -> AppLog.e(TAG, "فشل تجهيز الـ Runtime: ${err.message}", err) }
+    }.onFailure { err -> Log.e(TAG, "فشل تجهيز الـ Runtime: ${err.message}", err) }
 
     @Suppress("DEPRECATION")
     private fun installStamp(): String =
@@ -38,10 +39,10 @@ class RuntimeInstaller(private val context: Context) {
     ) {
         val marker = File(dest, ".installed")
         if (marker.isFile && marker.readText() == stamp) {
-            AppLog.i(TAG, "$asset محدّث، تخطي")
+            Log.i(TAG, "$asset محدّث، تخطي")
             return
         }
-        AppLog.i(TAG, "فك $asset إلى ${dest.absolutePath}")
+        Log.i(TAG, "فك $asset إلى ${dest.absolutePath}")
         dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, dest.name + ".tmp")
         tmp.deleteRecursively()
