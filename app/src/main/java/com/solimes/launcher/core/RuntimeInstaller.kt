@@ -68,10 +68,9 @@ class RuntimeInstaller(
 
         return when (pkg) {
             RuntimePackage.JRE17 -> {
-                val javaBin = File(dir, "bin/java")
-                val libJvmAarch64 = File(dir, "lib/aarch64/server/libjvm.so")
-                val libJvmServer = File(dir, "lib/server/libjvm.so")
-                javaBin.exists() && (libJvmAarch64.exists() || libJvmServer.exists())
+                val hasJava = dir.walkTopDown().any { it.isFile && it.name == "java" }
+                val hasLibJvm = dir.walkTopDown().any { it.isFile && it.name == "libjvm.so" }
+                hasJava && hasLibJvm
             }
             RuntimePackage.NATIVES,
             RuntimePackage.SHIMS -> {
@@ -180,22 +179,44 @@ class RuntimeInstaller(
         }
     }
 
+    private fun openConnectionWithRedirects(initialUrl: String): HttpURLConnection {
+        var currentUrl = initialUrl
+        var redirects = 0
+        val maxRedirects = 8
+
+        while (redirects <= maxRedirects) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile) SolimesLauncher")
+                setRequestProperty("Accept", "*/*")
+            }
+            conn.connect()
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                check(!location.isNullOrBlank()) {
+                    "إعادة توجيه بدون رابط Location من $currentUrl (رمز: $code)"
+                }
+                currentUrl = URL(URL(currentUrl), location).toString()
+                redirects++
+                continue
+            }
+            return conn
+        }
+        error("تجاوز الحد الأقصى لإعادة التوجيه للرابط: $initialUrl")
+    }
+
     private fun downloadFile(
         urlStr: String,
         outFile: File,
         onChunk: (downloaded: Long, total: Long) -> Unit
     ) {
-        val url = URL(urlStr)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "SolimesLauncher-Android")
-        }
-
+        val conn = openConnectionWithRedirects(urlStr)
         try {
-            conn.connect()
             val responseCode = conn.responseCode
             check(responseCode in 200..299) {
                 "فشل تحميل الملف من $urlStr (رمز الاستجابة: $responseCode)"
@@ -254,12 +275,9 @@ class RuntimeInstaller(
     }
 
     private fun makeExecutables(javaDir: File) {
-        val binDir = File(javaDir, "bin")
-        if (binDir.exists() && binDir.isDirectory) {
-            binDir.listFiles()?.forEach { file ->
-                if (file.isFile) {
-                    file.setExecutable(true, false)
-                }
+        javaDir.walkTopDown().forEach { file ->
+            if (file.isFile && (file.parentFile?.name == "bin" || file.name == "java")) {
+                file.setExecutable(true, false)
             }
         }
     }
