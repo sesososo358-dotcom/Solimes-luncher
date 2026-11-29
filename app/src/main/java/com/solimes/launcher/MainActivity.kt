@@ -40,7 +40,6 @@ class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var accounts: AccountManager
     private lateinit var skins: SkinManager
-    private lateinit var runtimeInstaller: RuntimeInstaller
     private lateinit var content: FrameLayout
     private val io: ExecutorService = Executors.newSingleThreadExecutor()
     private var statusView: TextView? = null
@@ -57,7 +56,6 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("solimes", MODE_PRIVATE)
         accounts = AccountManager(paths)
         skins = SkinManager(this, paths)
-        runtimeInstaller = RuntimeInstaller(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -136,11 +134,19 @@ class MainActivity : Activity() {
         content.addView(ScrollView(this).apply { addView(page) })
     }
 
-    private fun ensureRuntimeInstalled(): Boolean {
-        if (runtimeInstaller.isAllInstalled()) {
+    private fun ensureRuntimeInstalled(repoInput: String? = null): Boolean {
+        val repo = (repoInput ?: prefs.getString("releaseRepo", null) ?: "sesososo350-dotcom/Solimes-luncher")
+            .trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .trim('/')
+        val runtimeUrl = "https://github.com/$repo/releases/download/runtime-v1"
+        val installer = RuntimeInstaller(this, runtimeUrl)
+
+        if (installer.isAllInstalled()) {
             return true
         }
-        val res = runtimeInstaller.installAll { progress ->
+        val res = installer.installAll { progress ->
             val pct = if (progress.totalBytes > 0L) {
                 " (${((progress.bytesDownloaded * 100) / progress.totalBytes).toInt()}%)"
             } else {
@@ -154,7 +160,7 @@ class MainActivity : Activity() {
             say("ERROR: $err")
             return false
         }
-        return runtimeInstaller.isAllInstalled()
+        return installer.isAllInstalled()
     }
 
     // ---------- Play ----------
@@ -230,7 +236,7 @@ class MainActivity : Activity() {
         )
         io.execute {
             try {
-                if (!ensureRuntimeInstalled()) return@execute
+                if (!ensureRuntimeInstalled(effectiveRepo)) return@execute
                 InstanceInstaller(paths, skins) { say(it) }.install(req)
                 say("Installed $mc and runtime successfully.")
             } catch (t: Throwable) {
@@ -257,7 +263,7 @@ class MainActivity : Activity() {
                     ?: throw IllegalStateException("Not installed yet - press Download / Install first")
                 val account = accounts.selected()
                     ?: throw IllegalStateException("Create a profile on the Accounts tab first")
-                if (!ensureRuntimeInstalled()) return@execute
+                if (!ensureRuntimeInstalled(prefs.getString("releaseRepo", null))) return@execute
                 val spec = LaunchBuilder.build(paths, meta, account, PerformancePresetManager.jvmArgs(mc))
                 File(dir, "launch-command.txt").writeText(spec.commandLine().joinToString(" \\\n  "))
                 RuntimeProvider.current.launch(spec).getOrThrow()
