@@ -274,4 +274,14 @@ class RuntimeInstaller(
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") { "%02x".
+        val hexChars = "0123456789abcdef"
+        val bytes = digest.digest()
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xff
+            sb.append(hexChars[v ushr 4])
+            sb.append(hexChars[v and 0x0f])
+        }
+        return sb.toString()
+    }
+}
