@@ -135,7 +135,7 @@ class MainActivity : Activity() {
     }
 
     private fun ensureRuntimeInstalled(repoInput: String? = null): Boolean {
-        val repo = (repoInput ?: prefs.getString("releaseRepo", null) ?: "sesososo350-dotcom/Solimes-luncher")
+        val repo = (repoInput ?: prefs.getString("releaseRepo", null) ?: DEFAULT_REPO)
             .trim()
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
@@ -198,8 +198,8 @@ class MainActivity : Activity() {
 
         col.addView(label("Your GitHub repo that hosts the Solimes Client release (user/repo)"))
         val savedRepo = prefs.getString("releaseRepo", null)
-        val defaultRepo = if (savedRepo.isNullOrBlank()) "sesososo350-dotcom/Solimes-luncher" else savedRepo
-        val repo = field("sesososo350-dotcom/Solimes-luncher", defaultRepo)
+        val defaultRepo = if (savedRepo.isNullOrBlank()) DEFAULT_REPO else savedRepo
+        val repo = field(DEFAULT_REPO, defaultRepo)
         col.addView(repo)
 
         col.addView(
@@ -221,7 +221,7 @@ class MainActivity : Activity() {
             return
         }
         busy = true
-        val effectiveRepo = repo.ifEmpty { "sesososo350-dotcom/Solimes-luncher" }
+        val effectiveRepo = repo.ifEmpty { DEFAULT_REPO }
         prefs.edit().putString("releaseRepo", effectiveRepo).putString("edition", edition).apply()
         val mc = prefs.getString("version", Versions.SUPPORTED.first())!!
         val client = prefs.getBoolean("client", true)
@@ -266,7 +266,7 @@ class MainActivity : Activity() {
                 if (!ensureRuntimeInstalled(prefs.getString("releaseRepo", null))) return@execute
                 val spec = LaunchBuilder.build(paths, meta, account, PerformancePresetManager.jvmArgs(mc))
                 File(dir, "launch-command.txt").writeText(spec.commandLine().joinToString(" \\\n  "))
-                RuntimeProvider.current.launch(spec).getOrThrow()
+                RuntimeProvider.resolve(this@MainActivity).launch(spec).getOrThrow()
                 say("Launched Minecraft $mc as ${account.name}")
             } catch (t: Throwable) {
                 AppLog.add(2, "Launch: ${t.message}")
@@ -433,5 +433,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_SKIN = 1001
+        private const val DEFAULT_REPO = "sesososo358-dotcom/Solimes-luncher"
     }
 }
