@@ -1,5 +1,7 @@
 package com.solimes.launcher.nativebridge
 
+import android.view.Surface
+
 /**
  * Kotlin side of libsolimes_native.so.
  * Library name  == add_library(solimes_native ...) in app/src/main/cpp/CMakeLists.txt
@@ -51,6 +53,18 @@ object NativeBridge {
     fun drainLogs(): List<String> =
         if (!ensureLoaded()) emptyList() else nativeDrainLogs().split('\n').filter { it.isNotBlank() }
 
+    fun setSurface(surface: Surface?, width: Int, height: Int) {
+        if (ensureLoaded()) nativeSetSurface(surface, width, height)
+    }
+
+    fun resizeSurface(width: Int, height: Int) {
+        if (ensureLoaded()) nativeResizeSurface(width, height)
+    }
+
+    fun destroySurface() {
+        if (ensureLoaded()) nativeDestroySurface()
+    }
+
     private external fun nativeInit(): Boolean
     private external fun nativeSupportedVersions(): String
     private external fun nativeVersionProfileJson(versionId: String): String?
@@ -59,4 +73,8 @@ object NativeBridge {
     private external fun nativeDeviceInfoJson(): String
     private external fun nativeLog(level: Int, message: String)
     private external fun nativeDrainLogs(): String
+
+    private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
+    private external fun nativeResizeSurface(width: Int, height: Int)
+    private external fun nativeDestroySurface()
 }
