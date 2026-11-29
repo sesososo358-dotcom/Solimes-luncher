@@ -31,18 +31,19 @@ data class RuntimeInstallProgress(
 class RuntimeInstaller(
     private val context: Context,
     private val releaseBaseUrl: String =
-        "https://github.com/YOUR_USERNAME/YOUR_REPO/releases/download/runtime-v1"
+        "https://github.com/sesososo350-dotcom/Solimes-luncher/releases/download/runtime-v1"
 ) {
 
     companion object {
-        // ضع هنا قيم SHA-256 الحقيقية لكل ملف ZIP بعد رفعه إذا أردت التحقق الصارم،
-        // أو اترك القيمة فارغة لتجاوز التحقق أثناء الاختبار.
         val EXPECTED_SHA256: Map<RuntimePackage, String> = mapOf(
             RuntimePackage.JRE17 to "",
             RuntimePackage.NATIVES to "",
             RuntimePackage.SHIMS to ""
         )
     }
+
+    private val cleanBaseUrl: String
+        get() = releaseBaseUrl.trim().trimEnd('/')
 
     private val baseRuntimeRoot: File
         get() = File(context.filesDir, "solimes_runtime").apply { mkdirs() }
@@ -68,14 +69,13 @@ class RuntimeInstaller(
         return when (pkg) {
             RuntimePackage.JRE17 -> {
                 val javaBin = File(dir, "bin/java")
-                val libJvm = File(dir, "lib/aarch64/server/libjvm.so")
-                val altLibJvm = File(dir, "lib/server/libjvm.so")
-                javaBin.exists() && (libJvm.exists() || altLibJvm.exists() || dir.listFiles()?.isNotEmpty() == true)
+                val libJvmAarch64 = File(dir, "lib/aarch64/server/libjvm.so")
+                val libJvmServer = File(dir, "lib/server/libjvm.so")
+                javaBin.exists() && (libJvmAarch64.exists() || libJvmServer.exists())
             }
             RuntimePackage.NATIVES,
             RuntimePackage.SHIMS -> {
-                val files = dir.walkTopDown().filter { it.isFile }.toList()
-                files.isNotEmpty()
+                dir.walkTopDown().any { it.isFile && it.name.endsWith(".so") }
             }
         }
     }
@@ -105,8 +105,12 @@ class RuntimeInstaller(
             }
 
             val zipFile = File(downloadCacheDir, pkg.zipName)
+            if (zipFile.exists()) {
+                zipFile.delete()
+            }
+
             downloadFile(
-                urlStr = "$releaseBaseUrl/${pkg.zipName}",
+                urlStr = "$cleanBaseUrl/${pkg.zipName}",
                 outFile = zipFile
             ) { downloaded, total ->
                 onProgress?.invoke(
@@ -119,6 +123,10 @@ class RuntimeInstaller(
                         totalBytes = total
                     )
                 )
+            }
+
+            check(zipFile.exists() && zipFile.length() > 0L) {
+                "تم تحميل ملف فارغ أو تالف: ${pkg.zipName}"
             }
 
             val expectedHash = EXPECTED_SHA256[pkg].orEmpty().trim()
@@ -160,6 +168,10 @@ class RuntimeInstaller(
 
             if (pkg == RuntimePackage.JRE17) {
                 makeExecutables(destDir)
+            }
+
+            if (zipFile.exists()) {
+                zipFile.delete()
             }
 
             if (!isPackageInstalled(pkg)) {
@@ -212,7 +224,7 @@ class RuntimeInstaller(
 
     private fun extractZip(zipFile: File, destDir: File) {
         val canonicalDest = destDir.canonicalPath
-        ZipInputStream(BufferedInputStream(FileInputStreamSafe(zipFile))).use { zipIn ->
+        ZipInputStream(BufferedInputStream(zipFile.inputStream())).use { zipIn ->
             var entry = zipIn.nextEntry
             while (entry != null) {
                 val outFile = File(destDir, entry.name)
@@ -241,8 +253,6 @@ class RuntimeInstaller(
         }
     }
 
-    private fun FileInputStreamSafe(file: File) = file.inputStream()
-
     private fun makeExecutables(javaDir: File) {
         val binDir = File(javaDir, "bin")
         if (binDir.exists() && binDir.isDirectory) {
@@ -264,6 +274,4 @@ class RuntimeInstaller(
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-}
+        return digest.digest().joinToString("") { "%02x".
