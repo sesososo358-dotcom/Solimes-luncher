@@ -26,6 +26,7 @@ import com.solimes.launcher.core.InstanceMeta
 import com.solimes.launcher.core.LaunchBuilder
 import com.solimes.launcher.core.RuntimeProvider
 import com.solimes.launcher.core.Versions
+import com.solimes.launcher.core.runtime.RuntimeInstaller
 import com.solimes.launcher.nativebridge.NativeBridge
 import com.solimes.launcher.performance.PerformancePresetManager
 import com.solimes.launcher.skins.SkinManager
@@ -39,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var accounts: AccountManager
     private lateinit var skins: SkinManager
+    private lateinit var runtimeInstaller: RuntimeInstaller
     private lateinit var content: FrameLayout
     private val io: ExecutorService = Executors.newSingleThreadExecutor()
     private var statusView: TextView? = null
@@ -55,6 +57,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("solimes", MODE_PRIVATE)
         accounts = AccountManager(paths)
         skins = SkinManager(this, paths)
+        runtimeInstaller = RuntimeInstaller(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -133,6 +136,27 @@ class MainActivity : Activity() {
         content.addView(ScrollView(this).apply { addView(page) })
     }
 
+    private fun ensureRuntimeInstalled(): Boolean {
+        if (runtimeInstaller.isAllInstalled()) {
+            return true
+        }
+        val res = runtimeInstaller.installAll { progress ->
+            val pct = if (progress.totalBytes > 0L) {
+                " (${((progress.bytesDownloaded * 100) / progress.totalBytes).toInt()}%)"
+            } else {
+                ""
+            }
+            say("[${progress.packageIndex}/${progress.totalPackages}] ${progress.stage}$pct")
+        }
+        if (res.isFailure) {
+            val err = res.exceptionOrNull()?.message ?: "Runtime install failed"
+            AppLog.add(2, "Runtime: $err")
+            say("ERROR: $err")
+            return false
+        }
+        return runtimeInstaller.isAllInstalled()
+    }
+
     // ---------- Play ----------
     private fun playPage(): View {
         val col = column()
@@ -167,7 +191,9 @@ class MainActivity : Activity() {
         col.addView(edition)
 
         col.addView(label("Your GitHub repo that hosts the Solimes Client release (user/repo)"))
-        val repo = field("user/repo", prefs.getString("releaseRepo", "") ?: "")
+        val savedRepo = prefs.getString("releaseRepo", null)
+        val defaultRepo = if (savedRepo.isNullOrBlank()) "sesososo350-dotcom/Solimes-luncher" else savedRepo
+        val repo = field("sesososo350-dotcom/Solimes-luncher", defaultRepo)
         col.addView(repo)
 
         col.addView(
@@ -189,7 +215,8 @@ class MainActivity : Activity() {
             return
         }
         busy = true
-        prefs.edit().putString("releaseRepo", repo).putString("edition", edition).apply()
+        val effectiveRepo = repo.ifEmpty { "sesososo350-dotcom/Solimes-luncher" }
+        prefs.edit().putString("releaseRepo", effectiveRepo).putString("edition", edition).apply()
         val mc = prefs.getString("version", Versions.SUPPORTED.first())!!
         val client = prefs.getBoolean("client", true)
         val req = InstallRequest(
@@ -197,13 +224,15 @@ class MainActivity : Activity() {
             client = client,
             allowModMenu = prefs.getBoolean("allowModMenu", true),
             windowTitle = if (client) "Solimes Client" else edition.ifEmpty { "C++ Edition" },
-            releaseRepo = repo,
+            releaseRepo = effectiveRepo,
             applyPerformancePreset = prefs.getBoolean("autoPerf", true),
             skin = selectedSkin()
         )
         io.execute {
             try {
+                if (!ensureRuntimeInstalled()) return@execute
                 InstanceInstaller(paths, skins) { say(it) }.install(req)
+                say("Installed $mc and runtime successfully.")
             } catch (t: Throwable) {
                 AppLog.add(2, "Install failed: ${t.message}")
                 say("ERROR: ${t.message}")
@@ -228,6 +257,7 @@ class MainActivity : Activity() {
                     ?: throw IllegalStateException("Not installed yet - press Download / Install first")
                 val account = accounts.selected()
                     ?: throw IllegalStateException("Create a profile on the Accounts tab first")
+                if (!ensureRuntimeInstalled()) return@execute
                 val spec = LaunchBuilder.build(paths, meta, account, PerformancePresetManager.jvmArgs(mc))
                 File(dir, "launch-command.txt").writeText(spec.commandLine().joinToString(" \\\n  "))
                 RuntimeProvider.current.launch(spec).getOrThrow()
