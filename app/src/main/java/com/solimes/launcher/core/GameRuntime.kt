@@ -11,16 +11,10 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.solimes.launcher.core.runtime.RuntimeInstaller
 import com.solimes.launcher.nativebridge.NativeBridge
+import java.io.File
 
-/**
- * The piece that actually starts the JVM on Android.
- *
- * Starting desktop Minecraft on a phone needs (1) an arm64 Android-compatible Java runtime for
- * LaunchSpec.javaMajor, (2) LWJGL/GLFW natives for Android and (3) an OpenGL translation layer
- * (e.g. gl4es / ANGLE / Zink). Those are large third-party binaries that are NOT part of this repo.
- * Implement this interface on top of them and set RuntimeProvider.current.
- */
 interface GameRuntime {
     val name: String
     fun isAvailable(): Boolean
@@ -33,10 +27,58 @@ object MissingRuntime : GameRuntime {
     override fun launch(spec: LaunchSpec): Result<Unit> = Result.failure(
         IllegalStateException(
             "Game files are ready, but no Java/OpenGL runtime is installed. " +
-            "Java ${spec.javaMajor} (arm64) + LWJGL + a GL layer are required. The full launch command was saved to " +
-            "${spec.workDir.path}/launch-command.txt"
+                "Java ${spec.javaMajor} (arm64) + LWJGL + a GL layer are required. The full launch command was saved to " +
+                "${spec.workDir.path}/launch-command.txt"
         )
     )
+}
+
+class InstalledRuntime(private val context: Context) : GameRuntime {
+    private val installer = RuntimeInstaller(context)
+
+    override val name: String = "Solimes Installed Runtime (Java 17 + Natives + Shims)"
+
+    override fun isAvailable(): Boolean = installer.isAllInstalled()
+
+    override fun launch(spec: LaunchSpec): Result<Unit> {
+        return try {
+            check(isAvailable()) {
+                "Runtime packages are incomplete. Please run Download / Install first."
+            }
+
+            val safeDir = if (spec.workDir.absolutePath.startsWith("/storage/")) {
+                context.filesDir
+            } else {
+                spec.workDir
+            }
+            if (!safeDir.exists()) {
+                safeDir.mkdirs()
+            }
+
+            val javaBin = installer.javaHome().walkTopDown()
+                .firstOrNull { it.isFile && it.name == "java" }
+                ?.absolutePath
+                ?: File(installer.javaHome(), "bin/java").absolutePath
+
+            val baseCmd = spec.commandLine(javaBin).toMutableList()
+            baseCmd.add("-Dsolimes.natives.dir=${installer.nativesDir().absolutePath}")
+            baseCmd.add("-Dsolimes.shims.dir=${installer.shimsDir().absolutePath}")
+            baseCmd.add("-Djava.library.path=${installer.nativesDir().absolutePath}:${installer.shimsDir().absolutePath}")
+
+            ActiveGameSession.lastAction = "Runtime Ready (${installer.javaHome().name})"
+            NativeBridge.log(0, "Launching with installed runtime: $javaBin")
+
+            val intent = Intent(context, GameWindowActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putStringArrayListExtra("mc_command", ArrayList(baseCmd))
+                putExtra("mc_work_dir", safeDir.absolutePath)
+            }
+            context.startActivity(intent)
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
 }
 
 object ActiveGameSession {
@@ -200,4 +242,13 @@ class UiTestRuntime(private val context: Context) : GameRuntime {
 object RuntimeProvider {
     @Volatile
     var current: GameRuntime = MissingRuntime
+
+    fun resolve(context: Context): GameRuntime {
+        val installed = InstalledRuntime(context)
+        if (installed.isAvailable()) {
+            current = installed
+            return installed
+        }
+        return if (current.isAvailable()) current else MissingRuntime
+    }
 }
