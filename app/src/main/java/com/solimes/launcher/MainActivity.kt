@@ -1,124 +1,48 @@
 package com.solimes.launcher
 
-import android.graphics.Color
+import android.content.Intent
 import android.os.Bundle
-import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import androidx.activity.ComponentActivity
-import com.solimes.launcher.core.ClasspathBuilder
-import com.solimes.launcher.core.GameSurfaceView
-import com.solimes.launcher.core.LogCollector
-import com.solimes.launcher.core.RealGameRuntime
-import java.io.File
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 
-class GameActivity : ComponentActivity() {
-
-    private lateinit var logTextView: TextView
-    private lateinit var logScrollView: ScrollView
-    private lateinit var logCollector: LogCollector
-    private var runtime: RealGameRuntime? = null
-
+class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val rootLayout = FrameLayout(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(Color.BLACK)
-        }
-
-        val surfaceView = GameSurfaceView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-
-        logTextView = TextView(this).apply {
-            setTextColor(Color.GREEN)
-            textSize = 11f
-            setBackgroundColor(Color.parseColor("#AA000000"))
-            setPadding(16, 16, 16, 16)
-        }
-
-        logScrollView = ScrollView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            addView(logTextView)
-        }
-
-        rootLayout.addView(surfaceView)
-        rootLayout.addView(logScrollView)
-        setContentView(rootLayout)
-
-        logCollector = LogCollector(File(filesDir, "logs/latest_launch.log"))
-        logCollector.clear()
-        logCollector.flushNativeLogs()
-
-        val versionId = "1.20.1"
-        val workDir = File(filesDir, "minecraft")
-        val classpath = ClasspathBuilder.build(
-            File(workDir, "libraries"),
-            File(workDir, "versions/$versionId")
-        )
-
-        val gameRuntime = RealGameRuntime(
-            jreDir = File(filesDir, "jre17"),
-            nativesDir = File(filesDir, "natives"),
-            shimsDir = File(filesDir, "shims"),
-            workDir = workDir,
-            renderer = "gl4es"
-        )
-        runtime = gameRuntime
-
-        val gameArgs = listOf(
-            "-cp", classpath,
-            "net.minecraft.client.main.Main",
-            "--username", "Player",
-            "--version", versionId,
-            "--gameDir", workDir.absolutePath,
-            "--assetsDir", File(workDir, "assets").absolutePath,
-            "--assetIndex", "5",
-            "--accessToken", "0",
-            "--userType", "legacy"
-        )
-
-        gameRuntime.launch(
-            versionId = versionId,
-            gameArgs = gameArgs,
-            lowEnd = true,
-            onLog = { line ->
-                logCollector.append("JAVA", line)
-                logCollector.flushNativeLogs()
-                refreshLogs()
-            },
-            onFinished = { exitCode ->
-                logCollector.flushNativeLogs()
-                logCollector.append("SYSTEM", "Process finished with exit code: $exitCode")
-                refreshLogs()
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(text = "Solimes Launcher")
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                startActivity(Intent(this@MainActivity, GameActivity::class.java))
+                            }
+                        ) {
+                            Text(text = "Launch 1.20.1")
+                        }
+                    }
+                }
             }
-        )
-    }
-
-    private fun refreshLogs() {
-        val text = logCollector.readTail(80).joinToString("\n")
-        runOnUiThread {
-            logTextView.text = text
-            logScrollView.post { logScrollView.fullScroll(ScrollView.FOCUS_DOWN) }
         }
-    }
-
-    override fun onDestroy() {
-        runtime?.stop()
-        if (::logCollector.isInitialized) {
-            logCollector.flushNativeLogs()
-        }
-        super.onDestroy()
     }
 }
