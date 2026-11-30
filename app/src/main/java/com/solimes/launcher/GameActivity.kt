@@ -8,6 +8,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import com.solimes.launcher.core.ClasspathBuilder
+import com.solimes.launcher.core.EnvironmentBootstrapper
 import com.solimes.launcher.core.GameSurfaceView
 import com.solimes.launcher.core.LogCollector
 import com.solimes.launcher.core.RealGameRuntime
@@ -50,7 +51,7 @@ class GameActivity : ComponentActivity() {
         logScrollView = ScrollView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
             addView(logTextView)
         }
@@ -86,6 +87,11 @@ class GameActivity : ComponentActivity() {
     }
 
     private fun startMinecraft(versionId: String) {
+        val status = EnvironmentBootstrapper.checkAndPrepare(filesDir, versionId)
+        if (!status.ready) {
+            appendAndShow("ENV_CHECK", "Missing items: ${status.missingItems.joinToString(", ")}")
+        }
+
         val jreDir = File(filesDir, "jre17")
         val nativesDir = File(filesDir, "natives")
         val shimsDir = File(filesDir, "shims")
