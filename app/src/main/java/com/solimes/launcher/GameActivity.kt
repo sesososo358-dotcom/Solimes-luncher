@@ -66,7 +66,7 @@ class GameActivity : ComponentActivity() {
         refreshLogUi()
 
         bindSurfaceCallbacks(surfaceView)
-        startMinecraft("1.20.1")
+        launchGame("1.20.1")
     }
 
     private fun bindSurfaceCallbacks(view: GameSurfaceView) {
@@ -86,7 +86,7 @@ class GameActivity : ComponentActivity() {
         }
     }
 
-    private fun startMinecraft(versionId: String) {
+    private fun launchGame(versionId: String) {
         val status = EnvironmentBootstrapper.checkAndPrepare(filesDir, versionId)
         if (!status.ready) {
             appendAndShow("ENV_CHECK", "Missing items: ${status.missingItems.joinToString(", ")}")
@@ -126,6 +126,8 @@ class GameActivity : ComponentActivity() {
             "--accessToken", "0",
             "--userType", "legacy"
         )
+
+        appendAndShow("LAUNCH", "Starting Minecraft $versionId...")
 
         gameRuntime.launch(
             versionId = versionId,
