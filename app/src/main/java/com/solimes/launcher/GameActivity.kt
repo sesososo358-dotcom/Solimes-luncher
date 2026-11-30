@@ -66,7 +66,7 @@ class GameActivity : ComponentActivity() {
         refreshLogUi()
 
         bindSurfaceCallbacks(surfaceView)
-        launchGame("1.20.1")
+        launchGame("1.8.8")
     }
 
     private fun bindSurfaceCallbacks(view: GameSurfaceView) {
@@ -122,8 +122,9 @@ class GameActivity : ComponentActivity() {
             "--version", versionId,
             "--gameDir", workDir.absolutePath,
             "--assetsDir", File(workDir, "assets").absolutePath,
-            "--assetIndex", "5",
+            "--assetIndex", "1.8",
             "--accessToken", "0",
+            "--userProperties", "{}",
             "--userType", "legacy"
         )
 
