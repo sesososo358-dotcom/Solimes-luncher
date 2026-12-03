@@ -12,6 +12,61 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+namespace solimes {
+
+struct VersionProfile {
+    std::string id;
+    std::string mainClass;
+    std::string assetIndex;
+    int javaVersion;
+    int defaultHeapMb;
+};
+
+inline std::vector<std::string> supportedIds() {
+    return {"1.8.8", "1.20.1"};
+}
+
+inline bool findProfile(const std::string& versionId, VersionProfile& outProfile) {
+    if (versionId == "1.8.8") {
+        outProfile = {"1.8.8", "net.minecraft.client.main.Main", "1.8", 8, 768};
+        return true;
+    }
+    if (versionId == "1.20.1") {
+        outProfile = {"1.20.1", "net.minecraft.client.main.Main", "5", 17, 1024};
+        return true;
+    }
+    return false;
+}
+
+inline std::string toJson(const VersionProfile& profile) {
+    std::ostringstream oss;
+    oss << "{\"id\":\"" << profile.id
+        << "\",\"mainClass\":\"" << profile.mainClass
+        << "\",\"assetIndex\":\"" << profile.assetIndex
+        << "\",\"javaVersion\":" << profile.javaVersion << "}";
+    return oss.str();
+}
+
+inline std::string buildJvmArgs(const VersionProfile& profile, int heapMb, bool lowEnd) {
+    int safeHeap = heapMb > 256 ? heapMb : (lowEnd ? profile.defaultHeapMb : 1024);
+    int minHeap = safeHeap / 2 > 256 ? safeHeap / 2 : 256;
+    std::ostringstream oss;
+    oss << "-Xms" << minHeap << "m\n";
+    oss << "-Xmx" << safeHeap << "m\n";
+    oss << "-XX:+UseG1GC\n";
+    if (lowEnd) {
+        oss << "-XX:MaxGCPauseMillis=50\n";
+    }
+    oss << "-Dsolimes.version=" << profile.id;
+    return oss.str();
+}
+
+inline int recommendedHeapMb(const VersionProfile& profile, long /*extra*/ = 0) {
+    return profile.defaultHeapMb;
+}
+
+} // namespace solimes
+
 namespace {
     std::mutex g_mutex;
     std::vector<std::string> g_logs;
@@ -40,70 +95,69 @@ namespace {
         g_surface_width = 0;
         g_surface_height = 0;
     }
+
+    std::string jstringToStd(JNIEnv* env, jstring value) {
+        if (!value) return "";
+        const char* chars = env->GetStringUTFChars(value, nullptr);
+        std::string result = chars ? chars : "";
+        if (chars) {
+            env->ReleaseStringUTFChars(value, chars);
+        }
+        return result;
+    }
 }
 
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_solimes_launcher_nativebridge_NativeBridge_nativeInit(JNIEnv*, jobject) {
-    push_log(0, "solimes_native initialized for 1.8.8");
+    push_log(0, "solimes_native initialized");
     return JNI_TRUE;
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_solimes_launcher_nativebridge_NativeBridge_nativeSupportedVersions(JNIEnv* env, jobject) {
-    return env->NewStringUTF("1.8.8,1.20.1");
+    auto ids = solimes::supportedIds();
+    std::ostringstream oss;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i > 0) oss << ',';
+        oss << ids[i];
+    }
+    return env->NewStringUTF(oss.str().c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_solimes_launcher_nativebridge_NativeBridge_nativeVersionProfileJson(
         JNIEnv* env, jobject, jstring versionId) {
-    const char* verChars = versionId ? env->GetStringUTFChars(versionId, nullptr) : nullptr;
-    std::string ver = verChars ? verChars : "";
-    if (verChars) {
-        env->ReleaseStringUTFChars(versionId, verChars);
+    std::string ver = jstringToStd(env, versionId);
+    solimes::VersionProfile profile;
+    if (!solimes::findProfile(ver, profile)) {
+        return nullptr;
     }
-
-    if (ver == "1.8.8") {
-        return env->NewStringUTF("{\"id\":\"1.8.8\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":\"1.8\",\"javaVersion\":8}");
-    }
-    if (ver == "1.20.1") {
-        return env->NewStringUTF("{\"id\":\"1.20.1\",\"mainClass\":\"net.minecraft.client.main.Main\",\"assetIndex\":\"5\",\"javaVersion\":17}");
-    }
-    return nullptr;
+    return env->NewStringUTF(solimes::toJson(profile).c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_solimes_launcher_nativebridge_NativeBridge_nativeBuildJvmArgs(
         JNIEnv* env, jobject, jstring versionId, jint heapMb, jboolean lowEnd) {
-    const char* verChars = versionId ? env->GetStringUTFChars(versionId, nullptr) : nullptr;
-    std::string ver = verChars ? verChars : "1.8.8";
-    if (verChars) {
-        env->ReleaseStringUTFChars(versionId, verChars);
+    std::string ver = jstringToStd(env, versionId);
+    solimes::VersionProfile profile;
+    if (!solimes::findProfile(ver, profile)) {
+        solimes::findProfile("1.8.8", profile);
     }
-
-    int safeHeap = heapMb > 256 ? heapMb : (lowEnd ? 768 : 1024);
-    std::ostringstream oss;
-    oss << "-Xms" << (safeHeap / 2 > 256 ? safeHeap / 2 : 256) << "m\n";
-    oss << "-Xmx" << safeHeap << "m\n";
-    oss << "-XX:+UseG1GC\n";
-    if (lowEnd) {
-        oss << "-XX:MaxGCPauseMillis=50\n";
-    }
-    oss << "-Dsolimes.version=" << ver;
-    return env->NewStringUTF(oss.str().c_str());
+    std::string args = solimes::buildJvmArgs(profile, static_cast<int>(heapMb), lowEnd == JNI_TRUE);
+    return env->NewStringUTF(args.c_str());
 }
 
 JNIEXPORT jint JNICALL
 Java_com_solimes_launcher_nativebridge_NativeBridge_nativeRecommendedHeapMb(
-        JNIEnv*, jobject, jstring versionId) {
-    const char* verChars = versionId ? env->GetStringUTFChars(versionId, nullptr) : nullptr;
-    std::string ver = verChars ? verChars : "1.8.8";
-    if (verChars) {
-        env->ReleaseStringUTFChars(versionId, verChars);
+        JNIEnv* env, jobject, jstring versionId) {
+    std::string ver = jstringToStd(env, versionId);
+    solimes::VersionProfile profile;
+    if (!solimes::findProfile(ver, profile)) {
+        solimes::findProfile("1.8.8", profile);
     }
-    if (ver == "1.8.8") return 768;
-    return 1024;
+    return static_cast<jint>(solimes::recommendedHeapMb(profile, 0));
 }
 
 JNIEXPORT jstring JNICALL
@@ -114,12 +168,7 @@ Java_com_solimes_launcher_nativebridge_NativeBridge_nativeDeviceInfoJson(JNIEnv*
 JNIEXPORT void JNICALL
 Java_com_solimes_launcher_nativebridge_NativeBridge_nativeLog(
         JNIEnv* env, jobject, jint level, jstring message) {
-    const char* msgChars = message ? env->GetStringUTFChars(message, nullptr) : nullptr;
-    std::string msg = msgChars ? msgChars : "";
-    if (msgChars) {
-        env->ReleaseStringUTFChars(message, msgChars);
-    }
-    push_log(static_cast<int>(level), msg);
+    push_log(static_cast<int>(level), jstringToStd(env, message));
 }
 
 JNIEXPORT jstring JNICALL
